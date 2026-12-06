@@ -1,0 +1,20 @@
+# Postgres + API. Для разработки без Docker достаточно `pnpm dev` (встроенный PGlite).
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: walk
+      POSTGRES_PASSWORD: walk
+      POSTGRES_DB: walk
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+  api:
+    build: .
+    environment:
+      DATABASE_URL: postgres://walk:walk@db:5432/walk
+      ALLOW_DEVICE_AUTH: "true"
+      APPLE_BUNDLE_ID: app.walkwolf.ios
+    ports: ["8080:8080"]
+    depends_on: [db]
+volumes:
+  pgdata:
