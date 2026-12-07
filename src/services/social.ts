@@ -1,5 +1,5 @@
 import type { Queryable } from "../db/db.js";
-import { isoWeek, monthRange } from "../domain/dates.js";
+import { isoWeek, localDate, monthRange } from "../domain/dates.js";
 import { ECONOMY } from "../domain/economy.js";
 import { ApiError } from "./errors.js";
 import { credit, getUser, summaries, type Award, type UserSummary } from "./users.js";
@@ -28,21 +28,36 @@ export async function friendIds(q: Queryable, userId: string): Promise<string[]>
   return rows.map((r) => r.id);
 }
 
-/** Grants the friend bonus to one side if it still has bonus slots left. */
+/**
+ * Grants the friend bonus to one side if it still has bonus slots left and has never been paid
+ * for this friend (removing and re-adding the same friend must not pay again).
+ */
 async function grantFriendBonus(q: Queryable, userId: string, friendId: string): Promise<Award | null> {
   const u = await getUser(q, userId, true);
   if (u.friend_bonus_count >= ECONOMY.friendBonusLimit) return null;
+  const paid = await q.query("SELECT 1 FROM coin_ledger WHERE user_id = $1 AND reason = 'friend' AND ref = $2", [
+    userId,
+    friendId,
+  ]);
+  if (paid.length) return null;
   await q.query("UPDATE users SET friend_bonus_count = friend_bonus_count + 1 WHERE id = $1", [userId]);
   await credit(q, userId, ECONOMY.friendBonus, "friend", friendId);
-  return { date: new Date().toISOString().slice(0, 10), kind: "friend", coins: ECONOMY.friendBonus };
+  return { date: localDate(u.timezone), kind: "friend", coins: ECONOMY.friendBonus };
+}
+
+/** Locks both users in a stable order so concurrent requests/accepts within a pair serialize. */
+async function lockPair(q: Queryable, a: string, b: string): Promise<void> {
+  for (const id of [a, b].sort()) await getUser(q, id, true);
 }
 
 async function accept(q: Queryable, requesterId: string, addresseeId: string): Promise<Award[]> {
-  await q.query(
+  const updated = await q.query(
     `UPDATE friendships SET status = 'accepted', accepted_at = now()
-     WHERE requester_id = $1 AND addressee_id = $2 AND status = 'pending'`,
+     WHERE requester_id = $1 AND addressee_id = $2 AND status = 'pending' RETURNING 1`,
     [requesterId, addresseeId],
   );
+  // A concurrent accept got there first: nothing to pay.
+  if (!updated.length) throw new ApiError("not_found", "no pending request from this user");
   // Lock in a stable order to avoid deadlocks between the two users.
   const [first, second] = [requesterId, addresseeId].sort();
   const awards: Record<string, Award | null> = {};
@@ -63,6 +78,7 @@ export async function requestFriend(
   if (!target) throw new ApiError("not_found", "no user with this code");
   if (target.id === userId) throw new ApiError("self_friend", "cannot add yourself");
 
+  await lockPair(q, userId, target.id);
   const existing = await pair(q, userId, target.id);
   if (existing?.status === "accepted") throw new ApiError("already_friends", "already friends");
   if (existing && existing.requester_id === target.id) {
@@ -80,6 +96,7 @@ export async function requestFriend(
 }
 
 export async function acceptFriend(q: Queryable, userId: string, requesterId: string): Promise<Award[]> {
+  await lockPair(q, userId, requesterId);
   const existing = await pair(q, userId, requesterId);
   if (!existing || existing.status !== "pending" || existing.requester_id !== requesterId) {
     throw new ApiError("not_found", "no pending request from this user");

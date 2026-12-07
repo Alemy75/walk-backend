@@ -60,6 +60,10 @@ export function buildApp(opts: AppOptions): FastifyInstance {
     return reply.status(500).send({ error: { code: "internal", message: "internal error" } });
   });
 
+  app.setNotFoundHandler((req, reply) =>
+    reply.status(404).send({ error: { code: "not_found", message: `route ${req.method} ${req.url} not found` } }),
+  );
+
   async function auth(req: FastifyRequest): Promise<string> {
     const header = req.headers.authorization ?? "";
     const m = /^Bearer (.+)$/.exec(header);

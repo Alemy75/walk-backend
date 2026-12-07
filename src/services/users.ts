@@ -126,7 +126,7 @@ export async function createUser(
 
 export async function loadEquipped(q: Queryable, userIds: string[]): Promise<Map<string, Equipped>> {
   const map = new Map<string, Equipped>();
-  for (const id of userIds) map.set(id, { head: null, shirt: null, shoes: null });
+  for (const id of userIds) map.set(id, { head: null });
   if (!userIds.length) return map;
   const rows = await q.query<{ user_id: string; slot: Slot; item_id: string }>(
     "SELECT user_id, slot, item_id FROM equipped WHERE user_id = ANY($1::uuid[])",
@@ -166,7 +166,8 @@ export async function streakFor(q: Queryable, userId: string, today: string): Pr
 export function rewardState(u: UserRow, today: string): DailyRewardState {
   return {
     claimedInCycle: u.reward_progress,
-    claimedToday: u.reward_last_date === today,
+    // `>=`: after moving west the local date can be behind the last claim, and claiming is refused then.
+    claimedToday: u.reward_last_date !== null && u.reward_last_date >= today,
     rewards: [...DAILY_REWARDS],
     exclusiveItemId: EXCLUSIVE_ITEM_ID,
     exclusiveClaimed: u.exclusive_claimed,

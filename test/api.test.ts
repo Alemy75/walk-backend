@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { createPgliteDb, migrate, type Db } from "../src/db/db.js";
+import { MIGRATIONS } from "../src/db/migrations.js";
 import { addDays, localDate } from "../src/domain/dates.js";
 import { buildApp } from "../src/http/app.js";
 import { claimDailyReward } from "../src/services/game.js";
@@ -181,10 +182,13 @@ describe("shop & wardrobe", () => {
     expect((await call("POST", "/v1/wardrobe/equip", token, { slot: "head", itemId: "head_crown" })).json.error.code).toBe(
       "not_owned",
     );
-    expect((await call("POST", "/v1/wardrobe/equip", token, { slot: "shoes", itemId: "head_cap" })).status).toBe(400);
+    // Only the head slot exists; any other slot is a validation error.
+    const badSlot = await call("POST", "/v1/wardrobe/equip", token, { slot: "shoes", itemId: "head_cap" });
+    expect(badSlot.status).toBe(400);
+    expect(badSlot.json.error.code).toBe("validation");
 
     r = await call("POST", "/v1/wardrobe/equip", token, { slot: "head", itemId: "head_cap" });
-    expect(r.json.me.equipped).toEqual({ head: "head_cap", shirt: null, shoes: null });
+    expect(r.json.me.equipped).toEqual({ head: "head_cap" });
     r = await call("POST", "/v1/wardrobe/equip", token, { slot: "head", itemId: null });
     expect(r.json.me.equipped.head).toBeNull();
   });
@@ -262,7 +266,107 @@ describe("profile", () => {
 
   it("serves config with the full catalog", async () => {
     const r = await call("GET", "/v1/config");
-    expect(r.json.items).toHaveLength(19);
+    expect(r.json.items).toHaveLength(7);
+    expect(r.json.items.every((i: Json) => i.slot === "head")).toBe(true);
     expect(r.json.wolfThresholds).toEqual({ walk: 1000, run: 5000, sleepUntilHour: 11 });
+  });
+});
+
+describe("regressions", () => {
+  it("pays the friend bonus once per friend, not again after remove + re-add", async () => {
+    const a = await signup();
+    const b = await signup();
+    for (let i = 0; i < 3; i++) {
+      await call("POST", "/v1/friends/request", a.token, { code: b.me.friendCode });
+      await call("POST", `/v1/friends/${a.me.id}/accept`, b.token);
+      await call("DELETE", `/v1/friends/${b.me.id}`, a.token);
+    }
+    expect((await call("GET", "/v1/me", a.token)).json.balance).toBe(40);
+    expect((await call("GET", "/v1/me", b.token)).json.balance).toBe(40);
+  });
+
+  it("stamps the friend award with the user's local date", async () => {
+    // Kiritimati (UTC+14) and Pago Pago (UTC-11): at any instant at least one differs from the UTC date.
+    for (const tz of ["Pacific/Kiritimati", "Pacific/Pago_Pago"]) {
+      const a = await signup();
+      const b = await signup();
+      await call("PATCH", "/v1/me", b.token, { timezone: tz });
+      await call("POST", "/v1/friends/request", a.token, { code: b.me.friendCode });
+      const r = await call("POST", `/v1/friends/${a.me.id}/accept`, b.token);
+      expect(r.json.awards).toEqual([{ date: localDate(tz), kind: "friend", coins: 20 }]);
+    }
+  });
+
+  it("keeps at most one friendship row per pair, whatever the direction", async () => {
+    const a = await signup();
+    const b = await signup();
+    await call("POST", "/v1/friends/request", a.token, { code: b.me.friendCode });
+    // A concurrent reverse request that slipped past the read check must be rejected by the DB.
+    await expect(
+      db.query("INSERT INTO friendships (requester_id, addressee_id, status) VALUES ($1, $2, 'pending')", [
+        b.me.id,
+        a.me.id,
+      ]),
+    ).rejects.toThrow();
+  });
+
+  it("reports the daily reward as claimed after moving to a time zone where it's still yesterday", async () => {
+    const { token, me } = await signup();
+    await backdateRegistration(me.id, 3);
+    const claimedOn = addDays(today, -1);
+    await db.tx((q) => claimDailyReward(q, me.id, claimedOn));
+    // Flew west: the local date is now the day before the claim; claiming again is refused…
+    const earlier = addDays(today, -2);
+    await expect(db.tx((q) => claimDailyReward(q, me.id, earlier))).rejects.toMatchObject({ code: "already_claimed" });
+    // …so the client must not be shown an available gift.
+    const r = await call("GET", `/v1/me?date=${earlier}`, token);
+    expect(r.json.dailyReward.claimedToday).toBe(true);
+  });
+
+  it("answers unknown routes with the standard error shape", async () => {
+    const r = await call("GET", "/v1/nope");
+    expect(r.status).toBe(404);
+    expect(r.json.error.code).toBe("not_found");
+  });
+});
+
+describe("migrations 2–3", () => {
+  it("drops non-head items and collapses crossing friend requests", async () => {
+    const fresh = await createPgliteDb();
+    try {
+      await fresh.exec(
+        "CREATE TABLE schema_migrations (id integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())",
+      );
+      const m1 = MIGRATIONS.find((m) => m.id === 1)!;
+      await fresh.exec(m1.sql);
+      await fresh.query("INSERT INTO schema_migrations (id) VALUES (1)");
+      const [u] = await fresh.query<{ id: string }>(
+        "INSERT INTO users (username, friend_code, registration_date) VALUES ('w', 'AAAAAA', '2026-12-01') RETURNING id",
+      );
+      for (const item of ["head_cap", "head_moon_bandana", "shirt_white", "shoes_gold", "headless_thing"]) {
+        await fresh.query("INSERT INTO inventory (user_id, item_id) VALUES ($1, $2)", [u!.id, item]);
+      }
+      await fresh.query(
+        "INSERT INTO equipped (user_id, slot, item_id) VALUES ($1, 'head', 'head_cap'), ($1, 'shirt', 'shirt_white'), ($1, 'shoes', 'shoes_gold')",
+        [u!.id],
+      );
+      // Crossing requests stored before migration 3: they collapse to one row.
+      const [v] = await fresh.query<{ id: string }>(
+        "INSERT INTO users (username, friend_code, registration_date) VALUES ('v', 'BBBBBB', '2026-12-01') RETURNING id",
+      );
+      await fresh.query(
+        "INSERT INTO friendships (requester_id, addressee_id, status) VALUES ($1, $2, 'pending'), ($2, $1, 'accepted')",
+        [u!.id, v!.id],
+      );
+      await migrate(fresh);
+      const fr = await fresh.query<{ requester_id: string; status: string }>("SELECT requester_id, status FROM friendships");
+      expect(fr).toEqual([{ requester_id: v!.id, status: "accepted" }]);
+      const inv = await fresh.query<{ item_id: string }>("SELECT item_id FROM inventory ORDER BY item_id");
+      expect(inv.map((r) => r.item_id)).toEqual(["head_cap", "head_moon_bandana"]);
+      const eq = await fresh.query<{ slot: string }>("SELECT slot FROM equipped");
+      expect(eq.map((r) => r.slot)).toEqual(["head"]);
+    } finally {
+      await fresh.close();
+    }
   });
 });

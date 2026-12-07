@@ -1,6 +1,7 @@
 /** Economy & gamification constants. Rationale: walk/docs/06-economy-and-gamification.md */
 
-export const SLOTS = ["head", "shirt", "shoes"] as const;
+/** Only hats for now (product decision); the slot field stays so more slots can return later. */
+export const SLOTS = ["head"] as const;
 export type Slot = (typeof SLOTS)[number];
 export type Rarity = "common" | "rare" | "epic" | "legendary";
 
@@ -54,20 +55,6 @@ export const ITEMS: readonly Item[] = [
   item("head_viking", "head", "Шлем викинга", "epic", 200),
   item("head_crown", "head", "Корона", "legendary", 600),
   item(EXCLUSIVE_ITEM_ID, "head", "Лунная бандана", "epic", 0, true),
-
-  item("shirt_white", "shirt", "Белая футболка", "common", 15),
-  item("shirt_striped", "shirt", "Полосатая футболка", "common", 25),
-  item("shirt_hoodie", "shirt", "Худи", "rare", 60),
-  item("shirt_jersey", "shirt", "Футбольная форма", "rare", 90),
-  item("shirt_tuxedo", "shirt", "Смокинг", "epic", 220),
-  item("shirt_gold", "shirt", "Золотой костюм", "legendary", 550),
-
-  item("shoes_canvas", "shoes", "Кеды", "common", 15),
-  item("shoes_slipons", "shoes", "Слипоны", "common", 25),
-  item("shoes_runners", "shoes", "Беговые кроссовки", "rare", 60),
-  item("shoes_hitops", "shoes", "Хайтопы", "rare", 90),
-  item("shoes_rocket", "shoes", "Реактивные ботинки", "epic", 250),
-  item("shoes_gold", "shoes", "Золотые кроссовки", "legendary", 650),
 ];
 
 export const ITEMS_BY_ID = new Map(ITEMS.map((i) => [i.id, i]));

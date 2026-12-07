@@ -88,4 +88,25 @@ CREATE TABLE friendships (
 CREATE INDEX friendships_addressee ON friendships (addressee_id);
 `,
   },
+  {
+    // Product decision: only head items (hats) remain; the shirt and shoes slots are gone.
+    // No real users exist yet, so removed items are deleted without refunds.
+    id: 2,
+    sql: `
+DELETE FROM equipped WHERE slot <> 'head';
+DELETE FROM inventory WHERE item_id NOT LIKE 'head\\_%';
+`,
+  },
+  {
+    // At most one friendship row per unordered pair: two crossing requests (A→B and B→A) must not
+    // both be stored. Existing reverse duplicates are collapsed first, keeping 'accepted' over
+    // 'pending' and otherwise the row with the smaller requester_id.
+    id: 3,
+    sql: `
+DELETE FROM friendships f USING friendships g
+  WHERE f.requester_id = g.addressee_id AND f.addressee_id = g.requester_id
+    AND (f.status, f.requester_id) > (g.status, g.requester_id);
+CREATE UNIQUE INDEX friendships_pair ON friendships (LEAST(requester_id, addressee_id), GREATEST(requester_id, addressee_id));
+`,
+  },
 ];

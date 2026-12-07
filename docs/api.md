@@ -7,14 +7,14 @@
 - Авторизация: `Authorization: Bearer <token>` (всё, кроме `/config`, `/auth/*`, `/health`).
 - Даты дней: строка `YYYY-MM-DD` в **локальной** дате пользователя.
 - Ошибки: `{ "error": { "code": "string", "message": "string" } }` с HTTP-статусом 4xx/5xx.
-  Коды: `unauthorized`, `validation`, `not_found`, `insufficient_funds`, `already_owned`, `not_owned`, `already_claimed`, `username_taken`, `self_friend`, `already_friends`, `forbidden`.
+  Коды: `unauthorized`, `validation`, `not_found`, `insufficient_funds`, `already_owned`, `not_owned`, `already_claimed`, `username_taken`, `self_friend`, `already_friends`, `forbidden`. Неизвестный маршрут → 404 `not_found`.
 
 ## Общие типы
 
 ```ts
-type Slot = "head" | "shirt" | "shoes"
+type Slot = "head" // пока только головные уборы; другие слоты → 400 validation
 type Rarity = "common" | "rare" | "epic" | "legendary"
-type Equipped = { head: string | null, shirt: string | null, shoes: string | null }
+type Equipped = { head: string | null }
 
 type Item = { id: string, slot: Slot, name: string, rarity: Rarity, price: number, exclusive: boolean }
 
@@ -22,7 +22,7 @@ type UserSummary = { id: string, username: string, equipped: Equipped }
 
 type DailyRewardState = {
   claimedInCycle: number // сколько дней текущего 7-дневного цикла забрано (0..7); при следующем заборе после 7 цикл начинается заново
-  claimedToday: boolean
+  claimedToday: boolean  // true, если забрано за эту дату или позже (после перелёта на запад локальная дата может отстать)
   rewards: number[]      // [5,5,10,10,15,15,25]
   exclusiveItemId: string
   exclusiveClaimed: boolean
@@ -86,7 +86,7 @@ Body: `{ today: "YYYY-MM-DD" }` → `{ award: Award, grantedItemId: string | nul
 Body: `{ itemId }` → `{ me: Me }`. Ошибки: `not_found`, `already_owned`, `insufficient_funds`, `forbidden` (эксклюзив).
 
 ### `POST /v1/wardrobe/equip`
-Body: `{ slot: Slot, itemId: string | null }` → `{ me: Me }`. Ошибка `not_owned`.
+Body: `{ slot: Slot, itemId: string | null }` → `{ me: Me }`. Ошибки: `not_owned`, `validation` (неизвестный слот или предмет не из этого слота).
 
 ### `GET /v1/friends?date=YYYY-MM-DD`
 ```json
@@ -97,7 +97,8 @@ Body: `{ slot: Slot, itemId: string | null }` → `{ me: Me }`. Ошибка `no
 
 ### `POST /v1/friends/request`
 Body: `{ code: string }` → `{ status: "requested" | "accepted", awards: Award[], me: Me }`
-Если встречная заявка уже есть — дружба принимается сразу.
+Если встречная заявка уже есть — дружба принимается сразу. На пару пользователей хранится не больше одной заявки/дружбы.
+Бонус за друга (`friendBonus`) — каждой стороне не больше `friendBonusLimit` раз и не больше одного раза за одного и того же друга (удалить и добавить снова — без бонуса). `Award.date` — локальная дата получателя.
 
 ### `POST /v1/friends/:userId/accept` → `{ awards: Award[], me: Me }`
 ### `POST /v1/friends/:userId/decline` → `204`
